@@ -77,6 +77,23 @@ static volatile uint8_t gate_flags = 0;     // bit0=tone_on bit1=tone_off bit2=r
 static int32_t noise_acc = 0;       // noise_floor の Q8 蓄積値 (整数 EMA のラチェット防止)
 #define NOISE_FLOOR_DIV 128
 #define NOISE_SQUELCH_X10 80
+
+// 可変床 (DL 方式のとき): ゲートが開いている間の mag の平均 (マークの水準) と
+// ノイズ床の比 r が LO 以下なら床を 6.0 倍、HI 以上なら従来の 8.0 倍、その間は
+// 直線で補間する。弱い信号だけ床を下げて短点の抜けを減らす。HI を 6.0 にして
+// いるのは、4dB (r は約 7) の信号で床を下げると偽マークが増えて読み違えるため。
+// 下げ幅 (MIN) は 5.0 倍だとノイズだけの入力で偽の文字が従来の約 30 倍出るので
+// 6.0 倍に留める (合成ノイズ 150 分で 従来 4 / 5.0 倍 128 / 6.0 倍 15 文字、
+// S/N 0dB の CER は 従来 75.6% / 5.0 倍 36.3% / 6.0 倍 39.8%)。
+// DL は偽マークの多くを捨てられるが、従来の方式は捨てられないので、
+// 従来の方式では床を変えない
+#define GATE_ADAPT_LO_X10 50
+#define GATE_ADAPT_HI_X10 60
+#define GATE_ADAPT_MIN_X10 60
+#define GATE_MARK_EMA 64                // マークの水準の EMA (1/64)
+#define GATE_MARK_RESET_BLK 533         // 無音がこれだけ続いたらマークの水準を捨てる (2 秒)
+static int32_t mark_acc = 0;            // マークの水準 (Q8)。0 = まだ無い
+static int32_t mark_gap = 0;            // ゲートが閉じたままのブロック数
 static uint16_t realstate = KEY_LOW;
 static uint16_t realstatebefore = KEY_LOW;
 static uint16_t filteredstate = KEY_LOW;
@@ -646,6 +663,8 @@ void decoder_init(void)
 	one_hist = 0;
 	noise_floor = 0;
 	noise_acc = 0;
+	mark_acc = 0;
+	mark_gap = 0;
 	realstate = realstatebefore = KEY_LOW;
 	filteredstate = filteredstatebefore = KEY_LOW;
 	hightimesavg = 60;
@@ -791,7 +810,26 @@ void decoder_process_block(int32_t magnitude, int32_t tone_mag, int32_t side_mag
 		}
 		noise_floor = noise_acc >> 8;
 	}
-	int32_t limit_floor = noise_floor * NOISE_SQUELCH_X10 / 10;
+	// 可変床 (上の GATE_ADAPT_* を参照)。マークの水準は最初のマークで初期値を
+	// 入れる (0 から EMA で上がる間は比が低く見え、床が下がる)。無音が 2 秒
+	// 続いたら捨てる (ノイズだけの間に、ノイズで開いたゲートの振幅がマークの
+	// 水準になり、床が下がり続けるのを防ぐ)
+	if (filteredstate == KEY_HIGH) {
+		mark_gap = 0;
+		mark_acc = (mark_acc == 0) ? (magnitude << 8)
+		                           : mark_acc + ((magnitude << 8) - mark_acc) / GATE_MARK_EMA;
+	} else if (mark_gap < GATE_MARK_RESET_BLK) {
+		if (++mark_gap == GATE_MARK_RESET_BLK) mark_acc = 0;
+	}
+	int32_t sq_x10 = NOISE_SQUELCH_X10;
+	if (dec_engine == DEC_ENGINE_ML && mark_acc != 0 && noise_floor > 0) {
+		int32_t r_x10 = (int32_t)((((int64_t)mark_acc >> 8) * 10) / noise_floor);
+		if (r_x10 <= GATE_ADAPT_LO_X10) sq_x10 = GATE_ADAPT_MIN_X10;
+		else if (r_x10 < GATE_ADAPT_HI_X10) sq_x10 = GATE_ADAPT_MIN_X10 +
+			(r_x10 - GATE_ADAPT_LO_X10) * (NOISE_SQUELCH_X10 - GATE_ADAPT_MIN_X10) /
+			(GATE_ADAPT_HI_X10 - GATE_ADAPT_LO_X10);
+	}
+	int32_t limit_floor = noise_floor * sq_x10 / 10;
 	if (limit_floor < magnitudelimit_low) {
 		limit_floor = magnitudelimit_low;
 	}
