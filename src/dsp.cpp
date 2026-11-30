@@ -13,6 +13,11 @@
 #include "audio.h"
 #include "decoder.h"
 #include "float_fft.h"
+#ifdef DSP_LOAD_DIAG
+#include <esp_timer.h>
+static volatile uint8_t dsp_diag_work = 0;    // このステップでブロックを処理した
+static int64_t dsp_diag_t_read = 0;
+#endif
 
 // 全幅オシロ (display.cpp の SCOPE_COLS_WIDE = 310 列) 以上にすること。
 // 足りないと dsp_get_scope() が打ち切り、右端に未初期化の列が描かれる
@@ -859,6 +864,10 @@ void dsp_step(void)
 			continue;
 		}
 		samples_total += got;
+#ifdef DSP_LOAD_DIAG
+		dsp_diag_work = 1;
+		dsp_diag_t_read = esp_timer_get_time();     // 読み終わり (ここからが処理時間)
+#endif
 
 		// ALE の配列が無いとき (ale_alloc() 失敗) は ALE を使う方式へ切り替えない
 		if (det_req != det_mode && (det_req == DSP_DET_GOERTZEL || ale_ring)) {
@@ -1088,13 +1097,60 @@ static void audio_retry(void)
 	}
 }
 
+#define DSP_YIELD_BLK 256
+
+#ifdef DSP_LOAD_DIAG
+//	負荷の診断: 1 秒ごとに DSP タスクの使用率、1 ブロックの最大時間、
+//	GRU の 1 歩 (要素 / 仮の 1 歩) の回数と時間をシリアルに出す
+extern volatile uint32_t mldec_diag_el, mldec_diag_pr, mldec_diag_us, mldec_diag_max;
 static void dsp_task(void *arg)
 {
 	dsp_alive = 1;
+	int64_t t_last = esp_timer_get_time();
+	uint32_t busy = 0, maxb = 0, nblk = 0, nyield = 0;
+	uint16_t n = 0;
 	for (;;) {
+		if (++n >= DSP_YIELD_BLK) { n = 0; vTaskDelay(1); }
+		dsp_diag_work = 0;
+		int64_t t0 = esp_timer_get_time();
 		dsp_step();
+		int64_t t1 = esp_timer_get_time();
+		if (dsp_diag_work) {
+			(void)t0;
+			uint32_t dt = (uint32_t)(t1 - dsp_diag_t_read);
+			busy += dt; nblk++;
+			if (dt > maxb) maxb = dt;
+		} else {
+			nyield++;
+		}
+		if (t1 - t_last >= 1000000) {
+			char line[160];
+			uint32_t el = mldec_diag_el, pr = mldec_diag_pr, us = mldec_diag_us, mx = mldec_diag_max;
+			mldec_diag_el = mldec_diag_pr = mldec_diag_us = mldec_diag_max = 0;
+			snprintf(line, sizeof(line), "P load=%lu%% blk=%lu max=%luus yield=%lu ml_el=%lu ml_pr=%lu ml_avg=%luus ml_max=%luus ml_tot=%lu%%\n",
+			         (unsigned long)(busy / 10000), (unsigned long)nblk, (unsigned long)maxb, (unsigned long)nyield,
+			         (unsigned long)el, (unsigned long)pr, (unsigned long)((el + pr) ? us / (el + pr) : 0),
+			         (unsigned long)mx, (unsigned long)(us / 10000));
+			if ((size_t)Serial.availableForWrite() >= strlen(line)) Serial.write((const uint8_t *)line, strlen(line));
+			busy = maxb = nblk = nyield = 0;
+			t_last = t1;
+		}
 	}
 }
+#else
+static void dsp_task(void *arg)
+{
+	dsp_alive = 1;
+	uint16_t n = 0;
+	for (;;) {
+		dsp_step();
+		// 保険: 約 1 秒 (256 ブロック) ごとに必ず 1 tick 譲る。処理が重くて
+		// ADC に常にデータが溜まっていると audio_read で待たず、CPU0 の
+		// アイドルタスクが動けないまま 5 秒でタスクウォッチドッグが掛かる
+		if (++n >= DSP_YIELD_BLK) { n = 0; vTaskDelay(1); }
+	}
+}
+#endif
 
 //	一時停止: タスクを待機させてから ADC DMA を止める。
 //	ADC continuous DMA を動かしたまま WiFi を起動すると割り込み

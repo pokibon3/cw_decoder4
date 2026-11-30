@@ -28,9 +28,27 @@
 #include <string.h>
 #include "mldec.h"
 #include "mlweights.h"
+#if defined(DSP_LOAD_DIAG) && defined(ARDUINO)
+#include <esp_timer.h>
+// 負荷の診断: GRU の 1 歩の回数と時間 (dsp.cpp が 1 秒ごとに出して 0 に戻す)
+volatile uint32_t mldec_diag_el, mldec_diag_pr, mldec_diag_us, mldec_diag_max;
+#define DIAG_T0() int64_t diag_t0 = esp_timer_get_time()
+#define DIAG_T1(cnt) do { uint32_t dt = (uint32_t)(esp_timer_get_time() - diag_t0); \
+	cnt++; mldec_diag_us += dt; if (dt > mldec_diag_max) mldec_diag_max = dt; } while (0)
+#else
+#define DIAG_T0() do {} while (0)
+#define DIAG_T1(cnt) do {} while (0)
+#endif
 
 #define KMIN_X10 25                 // 仮の 1 歩を試し始めるスペース長 (短点 2.5 個分)
-#define PROBE_STEP_MS 10            // 仮の 1 歩を試す間隔
+#define PROBE_STEP_MS 40            // 仮の 1 歩を試す間隔 (実機の 1 歩は約 9ms。10ms では
+                                    // スペースの間ずっと計算し続け、ノイズの中で CPU0 を使い切る)
+// 1 歩の上限: 1 秒あたりの歩数 (要素 + 仮の 1 歩) が BUDGET を超える分は仮の 1 歩を
+// 飛ばす。要素の 1 歩は入力の並びを崩さないよう必ず計算する。時刻は要素の長さの和
+// (受信した音の時間) で数えるので、実機でも Web 版でも同じに動く。
+// 40 歩/秒 x 約 9ms = CPU0 の約 37% (ML 以外の DSP は約 20%)
+#define ML_BUDGET_PER_S 40
+#define ML_BUDGET_MAX 8             // 溜められる歩数 (無音の後のまとまった要素に使う)
 #define PROBE_MAX_MS 3000           // これより長いスペースでは試さない
 #define MARK_HIST 12                // 短点の長さの推定に使う直近のマーク数
 #define SWITCH_RUN 3                // 他方のモードの文字がこれだけ続いたら切り替える
@@ -42,6 +60,8 @@ static uint8_t started;             // マークを 1 つでも受けたか
 static uint8_t prev_label;          // 直前の出力ラベル (CTC の重複をまとめる)
 static uint8_t probe_label;         // このスペースで仮に出したラベル (0 = まだ)
 static uint32_t probe_next;         // 次に仮の 1 歩を試す経過時間
+static int32_t budget_x1000;        // 使える歩数 (x1000)。要素の 1 歩で負にもなる
+static uint32_t budget_ms;          // 最後に要素を受け取ってからの経過で、補充済みの分
 static uint16_t marks[MARK_HIST];
 // 推論の一時領域。DSP のタスク (スタック 8KB) を圧迫しないよう静的に置く。
 // ML は DSP のタスクからしか呼ばれないので共有してよい
@@ -233,6 +253,14 @@ static uint32_t dot_ms(void)
 	return s[mark_n / 4];
 }
 
+// 経過 ms ぶん歩数を補充する (上限 ML_BUDGET_MAX)
+static void budget_fill(uint32_t ms)
+{
+	int32_t add = (int32_t)((ms > 10000 ? 10000 : ms) * ML_BUDGET_PER_S);
+	budget_x1000 += add;
+	if (budget_x1000 > ML_BUDGET_MAX * 1000) budget_x1000 = ML_BUDGET_MAX * 1000;
+}
+
 //==================================================================
 //	公開 API
 //==================================================================
@@ -243,6 +271,8 @@ void mldec_reset(void)
 	prev_label = 0;
 	probe_label = 0;
 	probe_next = 0;
+	budget_x1000 = ML_BUDGET_MAX * 1000;
+	budget_ms = 0;
 	mark_n = mark_pos = 0;
 	other_run = 0;
 	prev_top = 0;
@@ -269,7 +299,13 @@ void mldec_element(uint8_t mark, uint32_t ms, uint8_t jp)
 {
 	if (!mark && !started) return;  // 最初のマークより前の無音は渡さない (学習と同じ)
 	check_mode(jp);
+	budget_fill(ms > budget_ms ? ms - budget_ms : 0);   // スペース中に補充した分を除く
+	budget_ms = 0;
+	budget_x1000 -= 1000;
+	if (budget_x1000 < -ML_BUDGET_MAX * 1000) budget_x1000 = -ML_BUDGET_MAX * 1000;
+	DIAG_T0();
 	uint8_t top = step(h_state, mark, ms, h_next);
+	DIAG_T1(mldec_diag_el);
 	memcpy(h_state, h_next, sizeof(h_state));
 	// 仮の 1 歩で数えたスペースは数えない (同じ文字を二重に数えない)
 	if (!probe_top) jp = count_top(top, jp);
@@ -306,8 +342,13 @@ void mldec_silence(uint32_t elapsed, uint8_t jp)
 	}
 	if (elapsed < probe_next) return;
 	probe_next = elapsed + PROBE_STEP_MS;
+	if (elapsed > budget_ms) { budget_fill(elapsed - budget_ms); budget_ms = elapsed; }
+	if (budget_x1000 < 1000) return;    // 歩数の上限 (次の機会に回す)
+	budget_x1000 -= 1000;
 	check_mode(jp);
+	DIAG_T0();
 	uint8_t top = step(h_state, 0, elapsed, h_next);
+	DIAG_T1(mldec_diag_pr);
 	if (!probe_top && top != 0 && top != prev_top) {
 		jp = count_top(top, jp);
 		probe_top = top;
