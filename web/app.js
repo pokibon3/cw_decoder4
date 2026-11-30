@@ -90,6 +90,7 @@ let sink = null;        // 無音の終端 (ワークレットを回し続ける
 let monitor = null;     // モニター音の GainNode
 let srcNode = null;     // 現在の入力ノード
 let chain = [];         // 入力ノードと worklet の間に挟んだノード (停止時に外す)
+let recNode = null;     // 録音中の ScriptProcessor (BPF の手前の入力音を取る)
 let srcStream = null;   // getUserMedia / getDisplayMedia のストリーム
 let srcExtra = [];      // srcNode の手前で鳴っているノード (テスト信号の信号・ノイズ)
 let ready = false;
@@ -291,6 +292,7 @@ function wireChain() {
 	}
 
 	out.connect(node);
+	if (recNode) pre.connect(recNode);   // 録音は BPF の手前 (実機の BPF は解析側で掛ける)
 	// モニターは常につないでおき、聞こえるかどうかは音量だけで決める。
 	// 接続/切断で切り替えると再生中に反映されない (chain を張り直すまで
 	// 効かない) ので、ここでは必ず繋ぐ
@@ -1431,6 +1433,69 @@ $('btnCopy').onclick = async () => {
 	setTimeout(() => { $('btnCopy').textContent = 'コピー'; }, 1200);
 };
 $('btnClear').onclick = () => { chars = []; ticker = []; renderText(); };
+
+//	録音。入力音 (チャンネル選択の後、BPF の手前) を WAV に保存する。
+//	あとで同じ音を実機と同じ BPF に通してデコーダを比べるためのもの。
+//	「目印」は録音開始からの経過時刻を記録し、停止時に WAV と一緒に
+//	目印の一覧とデコード結果を txt で保存する
+let recBufs = [], recLen = 0, recMarks = [], recT0 = 0, recTimer = null, recSink = null;
+const recFmt = (s) => `${s / 60 | 0}:${String(s % 60 | 0).padStart(2, '0')}`;
+function recStart() {
+	if (!ctx || !srcNode) { alert('先に入力 (マイク / タブ音声 / 音声ファイル) を開始してください'); return; }
+	recBufs = []; recLen = 0; recMarks = []; recT0 = Date.now();
+	recNode = ctx.createScriptProcessor(4096, 1, 1);
+	recNode.onaudioprocess = (e) => {
+		const d = e.inputBuffer.getChannelData(0);
+		recBufs.push(new Float32Array(d)); recLen += d.length;
+	};
+	recSink = ctx.createGain(); recSink.gain.value = 0;
+	recNode.connect(recSink).connect(ctx.destination);
+	wireChain();
+	$('btnMark').disabled = false;
+	$('btnMark').textContent = '目印';
+	$('btnRec').textContent = '録音停止 0:00';
+	$('btnRec').classList.add('danger');
+	recTimer = setInterval(() => { $('btnRec').textContent = `録音停止 ${recFmt(recLen / ctx.sampleRate)}`; }, 500);
+}
+function recStop() {
+	clearInterval(recTimer);
+	try { recNode.disconnect(); } catch {}
+	try { recSink.disconnect(); } catch {}
+	recNode = recSink = null;
+	wireChain();
+	$('btnMark').disabled = true;
+	$('btnRec').textContent = '録音';
+	$('btnRec').classList.remove('danger');
+	const sr = ctx.sampleRate, n = recLen;
+	const v = new DataView(new ArrayBuffer(44 + n * 2));
+	let o = 0;
+	const s4 = (x) => { for (const c of x) v.setUint8(o++, c.charCodeAt(0)); };
+	const u32 = (x) => { v.setUint32(o, x, true); o += 4; };
+	const u16 = (x) => { v.setUint16(o, x, true); o += 2; };
+	s4('RIFF'); u32(36 + n * 2); s4('WAVE'); s4('fmt '); u32(16); u16(1); u16(1); u32(sr); u32(sr * 2); u16(2); u16(16);
+	s4('data'); u32(n * 2);
+	for (const b of recBufs) for (const x of b) { v.setInt16(o, Math.max(-1, Math.min(1, x)) * 32767, true); o += 2; }
+	recBufs = [];
+	const d = new Date(recT0), z = (x) => String(x).padStart(2, '0');
+	const name = `rec_${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`;
+	const save = (blob, fn) => {
+		const a = document.createElement('a');
+		a.href = URL.createObjectURL(blob); a.download = fn; a.click();
+		setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+	};
+	save(new Blob([v], { type: 'audio/wav' }), `${name}.wav`);
+	const txt = `目印 (録音開始からの経過)\n${recMarks.join('\n') || '(なし)'}\n\n` +
+		`デコーダ: ${$('engSel').selectedOptions[0]?.textContent || ''}\n` +
+		`デコード結果 (画面の文字)\n${String.fromCodePoint(...chars)}\n`;
+	setTimeout(() => save(new Blob([txt], { type: 'text/plain' }), `${name}.txt`), 500);
+}
+$('btnRec').onclick = () => (recNode ? recStop() : recStart());
+$('btnMark').onclick = () => {
+	if (!recNode) return;
+	const s = recLen / ctx.sampleRate;
+	recMarks.push(`${recFmt(s)}  (${s.toFixed(1)} 秒)`);
+	$('btnMark').textContent = `目印 ${recMarks.length}`;
+};
 
 // 起動時にデバイス一覧を出せるだけ出しておく (名称は許可後に埋まる)
 if (navigator.mediaDevices?.enumerateDevices) listMics().catch(() => {});
