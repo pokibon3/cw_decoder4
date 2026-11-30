@@ -1227,12 +1227,20 @@ function drawScope() {
 		// デコード文字を符号区間の中央に置き、掃引とともに左へ流す
 		g.fillStyle = C.textNew;
 		g.font = '15px "Hiragino Sans", "Noto Sans JP", sans-serif';
-		g.textAlign = 'center';
-		for (const t of ticker) {
-			if (t.col < start || t.col >= sTotal) continue;
-			g.fillText(String.fromCodePoint(codepointOf(t.ch)), colC(t.col), textH - 4);
+		// 1 つの符号から出た複数の文字 (AR、BT など) は同じ列になるので、
+		// 出た順に横に並べ、まとまりの中央を符号区間の中央に合わせる
+		for (let i = 0; i < ticker.length; ) {
+			let j = i;
+			while (j < ticker.length && ticker[j].col === ticker[i].col) j++;
+			const t = ticker[i];
+			if (t.col >= start && t.col < sTotal) {
+				const s = ticker.slice(i, j).map((u) => String.fromCodePoint(codepointOf(u.ch)));
+				const ws = s.map((c) => g.measureText(c).width);
+				let x = colC(t.col) - ws.reduce((a, b) => a + b, 0) / 2;
+				s.forEach((c, k) => { g.fillText(c, x, textH - 4); x += ws[k]; });
+			}
+			i = j;
 		}
-		g.textAlign = 'left';
 	}
 
 	// 掃引レート (実機の scope_col_ms_x10 と同じ値)

@@ -716,6 +716,7 @@ static void draw_scope_panel(void)
 		// このフォントだけで Flash を 159KB 消費するため使わない)
 		scope_spr.setFont(&fonts::lgfxJapanGothicP_16);
 		scope_spr.setTextColor(C_TEXT_NEW);
+		const uint8_t head = ticker_head;
 		for (int i = 0; i < TICKER_N; i++) {
 			uint32_t col = ticker[i].col;
 			if (col == 0 || col >= cur || (cur - col) > (uint32_t)ncol + 8) continue;
@@ -723,7 +724,19 @@ static void draw_scope_panel(void)
 			char u8[4];
 			utf8_encode(codepoint_of(ticker[i].ch), u8);
 			int w = scope_spr.textWidth(u8);
-			int tx = x - w / 2;
+			// 1 つの符号から出た複数の文字 (AR、BT など) は同じ列になるので、
+			// 出た順に横に並べ、まとまりの中央を符号区間の中央に合わせる
+			int total = 0, before = 0;
+			const int age_i = (i - head + TICKER_N) % TICKER_N;
+			for (int j = 0; j < TICKER_N; j++) {
+				if (ticker[j].col != col) continue;
+				char v8[4];
+				utf8_encode(codepoint_of(ticker[j].ch), v8);
+				int wj = scope_spr.textWidth(v8);
+				total += wj;
+				if ((j - head + TICKER_N) % TICKER_N < age_i) before += wj;
+			}
+			int tx = x - total / 2 + before;
 			if (tx + w <= 1 || tx >= pw - 1) continue;
 			scope_spr.setCursor(tx, 0);
 			scope_spr.print(u8);
