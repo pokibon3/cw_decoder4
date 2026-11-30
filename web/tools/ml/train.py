@@ -15,9 +15,7 @@ import torch, torch.nn as nn
 # CW Tester が送れる全文字 (和文を含む)。= + ( は BT / AR / KN と同じ符号で、記号 1 つとして出す
 VOCAB = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/?,. =:;-'()\"@+!"
              # 和文: « = ホレ (実機の 5)、» = ラタ (6)、半角カナ (実機の 0xA1〜0xDF)
-             "«»ｦｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝﾞﾟ､｣"
-             # * = 続け打ちの ...-.- (SK / VA)。実機は VA と表示する
-             "*")
+             "«»ｦｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝﾞﾟ､｣")
 C2I = {c: i + 1 for i, c in enumerate(VOCAB)}      # 0 = CTC blank
 
 
@@ -91,7 +89,7 @@ def edit(a, b):
 
 # 現行デコーダは -...- を BT、.-.-. を AR、-.--. を KN と 2 文字で出すので、
 # 比べるときは正解・ML の記号をそちらにそろえる
-SAME_CODE = str.maketrans({'=': 'BT', '+': 'AR', '(': 'KN', '*': 'VA'})
+SAME_CODE = str.maketrans({'=': 'BT', '+': 'AR', '(': 'KN'})
 
 
 def norm(s):

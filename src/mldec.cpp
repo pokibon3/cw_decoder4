@@ -74,6 +74,9 @@ static uint8_t other_run;           // 他方のモードの文字が続いた�
 static uint8_t prev_top;            // 直前の歩の 1 位 (CTC の重複をまとめる)
 static uint8_t probe_top;           // このスペースの仮の 1 歩で数えた 1 位 (0 = まだ)
 static uint8_t last_jp;             // 前回呼ばれたときのモード (ボタンでの切替を知る)
+static uint8_t sk_hold;             // 単語 SK の判定で保留中の文字 (0 = なし、1 = S、2 = SK)
+static uint8_t word_top = 1;        // 次の文字が単語の頭
+#define SK_FLUSH_DOTS 10            // 保留を打ち切る無音 (短点の個数)
 
 //==================================================================
 //	数学関数 (libm を使わない)
@@ -225,6 +228,32 @@ static uint8_t count_top(uint8_t top, uint8_t jp)
 //==================================================================
 //	出力
 //==================================================================
+// 単語 SK を VA に置き換えて出す。モデルは続け打ちの ...-.- を S と K に分けて出すため、
+// 単語の頭の S と続く K を保留し、次が空白なら VA、それ以外なら保留した文字をそのまま出す
+// (従来のデコーダと同じ VA の表示にする)
+static void put(uint8_t c)
+{
+	if (sk_hold == 1 && c == 'K') { sk_hold = 2; return; }
+	if (sk_hold == 2 && c == ' ') { emit_fn('V'); emit_fn('A'); }
+	else {
+		if (sk_hold >= 1) emit_fn('S');
+		if (sk_hold == 2) emit_fn('K');
+		if (word_top && c == 'S') { sk_hold = 1; word_top = 0; return; }
+	}
+	sk_hold = 0;
+	word_top = (c == ' ');
+	emit_fn(c);
+}
+
+// 保留した S / SK を出す (無音が続いて次の文字が来ないとき)
+static void flush_hold(void)
+{
+	if (!sk_hold || !emit_fn) return;
+	if (sk_hold == 2) { emit_fn('V'); emit_fn('A'); }
+	else emit_fn('S');
+	sk_hold = 0;
+}
+
 // ラベルを文字にして出す。= + ( は従来のデコーダと同じく BT / AR / KN で出す
 // (同じ符号なので区別できない)
 static void out_label(uint8_t l)
@@ -232,11 +261,10 @@ static void out_label(uint8_t l)
 	if (!emit_fn || l == 0) return;
 	uint8_t c = ML_VOCAB[l - 1];
 	if (c == 5 || c == 6) other_run = 0;    // ホレ / ラタ (呼び出し側が切り替える)
-	if (c == '=') { emit_fn('B'); emit_fn('T'); }
-	else if (c == '+') { emit_fn('A'); emit_fn('R'); }
-	else if (c == '(') { emit_fn('K'); emit_fn('N'); }
-	else if (c == '*') { emit_fn('V'); emit_fn('A'); }   // 続け打ちの ...-.- (SK)
-	else emit_fn(c);
+	if (c == '=') { put('B'); put('T'); }
+	else if (c == '+') { put('A'); put('R'); }
+	else if (c == '(') { put('K'); put('N'); }
+	else put(c);
 }
 
 // 直近のマークの短い方 1/4 の長さ (短点の長さの推定)
@@ -278,6 +306,8 @@ void mldec_reset(void)
 	other_run = 0;
 	prev_top = 0;
 	probe_top = 0;
+	sk_hold = 0;
+	word_top = 1;
 }
 
 void mldec_set_emit(void (*emit)(uint8_t ch))
@@ -336,6 +366,7 @@ void mldec_element(uint8_t mark, uint32_t ms, uint8_t jp)
 
 void mldec_silence(uint32_t elapsed, uint8_t jp)
 {
+	if (sk_hold && elapsed >= dot_ms() * SK_FLUSH_DOTS) flush_hold();
 	if (!started || probe_label || elapsed >= PROBE_MAX_MS) return;
 	if (probe_next == 0) {
 		uint32_t start = (dot_ms() * KMIN_X10) / 10;

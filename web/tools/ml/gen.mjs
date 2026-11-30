@@ -89,7 +89,7 @@ const CHARS = Object.keys(MORSE);
 //	3 つ目は正解の表記。AR / BT / KN は + / = / ( と同じ符号なので記号 1 つにする
 export const PROSIGN = {
 	'\x01': ['UR', '..-.-.', 'UR'], '\x02': ['AR', '.-.-.', '+'], '\x03': ['BT', '-...-', '='],
-	'\x04': ['KN', '-.--.', '('], '\x05': ['SK', '...-.-', '*'], '\x06': ['BK', '-...-.-', 'BK'],
+	'\x04': ['KN', '-.--.', '('], '\x05': ['SK', '...-.-', 'SK'], '\x06': ['BK', '-...-.-', 'BK'],
 };
 const PROSIGN_OF = Object.fromEntries(Object.entries(PROSIGN).map(([k, [w]]) => [w, k]));
 export const expandProsign = (t) => t.replace(/[\x01-\x06]/g, (c) => PROSIGN[c][2]);
