@@ -235,6 +235,7 @@ static void out_label(uint8_t l)
 	if (c == '=') { emit_fn('B'); emit_fn('T'); }
 	else if (c == '+') { emit_fn('A'); emit_fn('R'); }
 	else if (c == '(') { emit_fn('K'); emit_fn('N'); }
+	else if (c == '*') { emit_fn('V'); emit_fn('A'); }   // 続け打ちの ...-.- (SK)
 	else emit_fn(c);
 }
 
