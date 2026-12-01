@@ -63,6 +63,8 @@ static uint32_t probe_next;         // 次に仮の 1 歩を試す経過時間
 static int32_t budget_x1000;        // 使える歩数 (x1000)。要素の 1 歩で負にもなる
 static uint32_t budget_ms;          // 最後に要素を受け取ってからの経過で、補充済みの分
 static uint16_t marks[MARK_HIST];
+static uint16_t gaps[MARK_HIST];    // 各マークの直前のスペースの長さ (marks と同じ位置)
+static uint16_t last_gap = 0xFFFF;  // 直前のスペースの長さ
 // 推論の一時領域。DSP のタスク (スタック 8KB) を圧迫しないよう静的に置く。
 // ML は DSP のタスクからしか呼ばれないので共有してよい
 static float gi[3 * ML_H], gh[3 * ML_H];
@@ -74,7 +76,8 @@ static uint8_t other_run;           // 他方のモードの文字が続いた�
 static uint8_t prev_top;            // 直前の歩の 1 位 (CTC の重複をまとめる)
 static uint8_t probe_top;           // このスペースの仮の 1 歩で数えた 1 位 (0 = まだ)
 static uint8_t last_jp;             // 前回呼ばれたときのモード (ボタンでの切替を知る)
-static uint8_t sk_hold;             // 単語 SK の判定で保留中の文字 (0 = なし、1 = S、2 = SK)
+static uint8_t sk_hold;             // VA の判定で保留中の文字 (0 = なし、1 = 単語の頭の S、
+                                    // 2 = 単語の頭の SK、3 = 単語の途中の S)
 static uint8_t word_top = 1;        // 次の文字が単語の頭
 #define SK_FLUSH_DOTS 10            // 保留を打ち切る無音 (短点の個数)
 
@@ -228,17 +231,43 @@ static uint8_t count_top(uint8_t top, uint8_t jp)
 //==================================================================
 //	出力
 //==================================================================
-// 単語 SK を VA に置き換えて出す。モデルは続け打ちの ...-.- を S と K に分けて出すため、
-// 単語の頭の S と続く K を保留し、次が空白なら VA、それ以外なら保留した文字をそのまま出す
-// (従来のデコーダと同じ VA の表示にする)
+static uint32_t dot_ms(void);
+
+// 直近の 6 つのマークが ...-.- で、その間のスペースがすべて短点 2 個分より短い
+// (文字間を空けずに続けて打った ...-.-)
+static uint8_t run_together_sk(void)
+{
+	if (mark_n < 6) return 0;
+	uint32_t dot = dot_ms();
+	static const uint8_t pat[6] = { 0, 0, 0, 1, 0, 1 };    // 古い順 (1 = 長点)
+	for (int i = 0; i < 6; i++) {
+		int k = (mark_pos + MARK_HIST - 6 + i) % MARK_HIST;
+		if ((marks[k] >= dot * 2) != pat[i]) return 0;
+		if (i > 0 && gaps[k] >= dot * 2) return 0;
+	}
+	return 1;
+}
+
+// SK を VA に置き換えて出す (従来のデコーダと同じ VA の表示にする)。
+// モデルは ...-.- を S と K に分けて出すため、S を保留して次の文字を見る。
+// - 続く K と合わせて ...-.- を続けて打っていれば VA
+// - 単語の頭の SK の後が空白なら (文字間を空けて打った単語 SK) VA
+// - それ以外は保留した文字をそのまま出す
 static void put(uint8_t c)
 {
-	if (sk_hold == 1 && c == 'K') { sk_hold = 2; return; }
+	if ((sk_hold == 1 || sk_hold == 3) && c == 'K') {
+		if (run_together_sk()) {
+			emit_fn('V'); emit_fn('A');
+			sk_hold = 0; word_top = 0;
+			return;
+		}
+		if (sk_hold == 1) { sk_hold = 2; return; }
+	}
 	if (sk_hold == 2 && c == ' ') { emit_fn('V'); emit_fn('A'); }
 	else {
 		if (sk_hold >= 1) emit_fn('S');
 		if (sk_hold == 2) emit_fn('K');
-		if (word_top && c == 'S') { sk_hold = 1; word_top = 0; return; }
+		if (c == 'S') { sk_hold = word_top ? 1 : 3; word_top = 0; return; }
 	}
 	sk_hold = 0;
 	word_top = (c == ' ');
@@ -308,6 +337,7 @@ void mldec_reset(void)
 	probe_top = 0;
 	sk_hold = 0;
 	word_top = 1;
+	last_gap = 0xFFFF;
 }
 
 void mldec_set_emit(void (*emit)(uint8_t ch))
@@ -343,9 +373,11 @@ void mldec_element(uint8_t mark, uint32_t ms, uint8_t jp)
 	prev_top = top;
 	probe_top = 0;
 	uint8_t l = pick(jp);
+	if (!mark) last_gap = (uint16_t)((ms > 65535) ? 65535 : ms);
 	if (mark) {
 		started = 1;
 		marks[mark_pos] = (uint16_t)((ms > 65535) ? 65535 : ms);
+		gaps[mark_pos] = last_gap;
 		mark_pos = (uint8_t)((mark_pos + 1) % MARK_HIST);
 		if (mark_n < MARK_HIST) mark_n++;
 		if (l != 0 && l != prev_label) out_label(l);
