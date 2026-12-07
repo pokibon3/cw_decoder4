@@ -7,7 +7,7 @@
 //
 #pragma once
 
-#define FW_VERSION "4.1.3"
+#define FW_VERSION "4.2"
 
 extern const char FW_BUILD[];       // 例: "Sep 16 2026 12:34:56"
 
