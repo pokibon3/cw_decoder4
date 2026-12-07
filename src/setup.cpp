@@ -7,8 +7,8 @@
 //	│ [ WiFi設定 ]         [ 時刻合わせ ]         │
 //	│ [ FW更新 ]           [ FW自動更新: ON ]     │
 //	│ [ NR(ALE): ON ]      [ ログ出力: ON ]       │
-//	│ [ タッチパネル調整 ] [ 初期化 ]             │
-//	│ [ デコーダ: DL ]     [ About ]              │
+//	│ [ デコーダ: DL ]     [ 初期化 ]             │
+//	│ [ タッチパネル調整 ] [ About ]              │
 //	└─────────────────────────────────────────────┘
 //
 //	時刻合わせ → timeset (夏時間の ON/OFF と NTP 同期もここ)
@@ -243,9 +243,9 @@ static void draw_screen(void)
 		{ upd, fwupdate_check_enabled() },
 		{ nr, nr_enabled() },
 		{ scope, scopelog_enabled() != 0 },
-		{ "タッチパネル調整", false },
-		{ "初期化", false },
 		{ eng, ml },
+		{ "初期化", false },
+		{ "タッチパネル調整", false },
 		{ "About", false },
 	};
 	for (int i = 0; i < ITEM_N; i++) {
@@ -333,8 +333,8 @@ void setup_run(LGFX *lcd_)
 		case 5:
 			scopelog_set_enabled(!scopelog_enabled());
 			break;
-		case 6:
-			touchcal_run(lcd);      // タッチの四隅校正 (DSP は動いたまま)
+		case 6:                     // デコーダ 標準 / DL
+			engine_set(decoder_engine() == DEC_ENGINE_ML ? DEC_ENGINE_RULE : DEC_ENGINE_ML);
 			break;
 		case 7:
 			if (display_confirm(lcd, "設定を初期化します",
@@ -343,8 +343,8 @@ void setup_run(LGFX *lcd_)
 				netsync_clear_wifi();
 			}
 			break;
-		case 8:                     // デコーダ 標準 / DL
-			engine_set(decoder_engine() == DEC_ENGINE_ML ? DEC_ENGINE_RULE : DEC_ENGINE_ML);
+		case 8:
+			touchcal_run(lcd);      // タッチの四隅校正 (DSP は動いたまま)
 			break;
 		case 9:
 			about_run();
