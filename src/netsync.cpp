@@ -9,6 +9,7 @@
 #include <WiFi.h>
 #include <Preferences.h>
 #include <time.h>
+#include <esp_sntp.h>
 #include "netsync.h"
 #include "clock.h"
 #include "dsp.h"
@@ -73,6 +74,33 @@ void netsync_note_synced(uint32_t epoch)
 	next_ms = millis() + SYNC_INTERVAL_MS;
 }
 
+//	getLocalTime() は「システム時刻が 2016 年より後か」しか見ないので、一度でも
+//	時刻が入った後 (2 回目以降の同期や、ソフトリセットで RTC から時刻が戻った後)
+//	は NTP の応答を待たずに古いシステム時刻を返してしまう。SNTP の同期状態が
+//	COMPLETED になる (応答で時刻が設定される) まで待つ
+bool netsync_ntp_get(struct tm *ti, uint32_t *sec_ms, uint32_t timeout_ms)
+{
+	sntp_set_sync_status(SNTP_SYNC_STATUS_RESET);  // 前回の結果を消してから問い合わせる
+	configTime(NETSYNC_TZ_OFFSET, 0, "ntp.nict.jp", "pool.ntp.org");
+	uint32_t t0 = millis();
+	while (sntp_get_sync_status() != SNTP_SYNC_STATUS_COMPLETED) {
+		if (millis() - t0 >= timeout_ms) {
+			return false;
+		}
+		delay(10);
+	}
+	// 秒と 1 秒未満の端数を同じ瞬間に読む。端数を捨てると時計が最大 1 秒遅れる
+	struct timeval tv;
+	gettimeofday(&tv, NULL);
+	uint32_t now_ms = millis();
+	*sec_ms = now_ms - (uint32_t)(tv.tv_usec / 1000);
+	time_t sec = tv.tv_sec;
+	localtime_r(&sec, ti);
+	Serial.printf("[sync] ntp reply after %lu ms, frac %ld ms\n",
+	              (unsigned long)(now_ms - t0), (long)(tv.tv_usec / 1000));
+	return true;
+}
+
 void netsync_clear_wifi(void)
 {
 	ssid = "";
@@ -124,9 +152,9 @@ bool netsync_sync_now(bool redraw_clock)
 	bool ok = false;
 	if (WiFi.status() == WL_CONNECTED) {
 		clock_toast("時刻同期中 NTP問い合わせ ...", C_WARN);
-		configTime(NETSYNC_TZ_OFFSET, 0, "ntp.nict.jp", "pool.ntp.org");
 		struct tm ti;
-		if (getLocalTime(&ti, SNTP_TIMEOUT_MS)) {
+		uint32_t sec_ms;
+		if (netsync_ntp_get(&ti, &sec_ms, SNTP_TIMEOUT_MS)) {
 			clock_tm_t t;
 			t.year = (int16_t)(ti.tm_year + 1900);
 			t.mon = (uint8_t)(ti.tm_mon + 1);
@@ -136,7 +164,7 @@ bool netsync_sync_now(bool redraw_clock)
 			t.sec = (uint8_t)ti.tm_sec;
 			t.wday = 0;
 			last_epoch = clock_make(&t);
-			clock_set(last_epoch);
+			clock_set_at(last_epoch, sec_ms);
 			ok = true;
 			Serial.printf("[sync] ok: %04d-%02d-%02d %02d:%02d:%02d\n",
 			              t.year, t.mon, t.day, t.hour, t.min, t.sec);

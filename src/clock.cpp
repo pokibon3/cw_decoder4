@@ -377,8 +377,13 @@ uint32_t clock_now(void)
 
 void clock_set(uint32_t epoch)
 {
+	clock_set_at(epoch, millis());
+}
+
+void clock_set_at(uint32_t epoch, uint32_t ms)
+{
 	epoch_base = epoch;
-	base_ms = millis();
+	base_ms = ms;
 	shown[0] = shown[1] = shown[2] = 0xFF;      // 次の update で全カード描き直し
 	shown_day = 0;
 }

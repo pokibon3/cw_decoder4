@@ -180,10 +180,9 @@ static bool version_is_newer(const String &remote, const char *local)
 static void sync_time(void)
 {
 	draw_status("時刻を同期しています ...", C_ACCENT);
-	configTime(NETSYNC_TZ_OFFSET, 0, "ntp.nict.jp", "pool.ntp.org");
-
 	struct tm ti;
-	if (!getLocalTime(&ti, SNTP_TIMEOUT_MS)) {
+	uint32_t sec_ms;
+	if (!netsync_ntp_get(&ti, &sec_ms, SNTP_TIMEOUT_MS)) {
 		Serial.println("[upd] sntp timeout");
 		draw_status("時刻同期に失敗しました", C_ERR);
 		delay(800);
@@ -199,7 +198,7 @@ static void sync_time(void)
 	t.sec = (uint8_t)ti.tm_sec;
 	t.wday = 0;
 	uint32_t epoch = clock_make(&t);
-	clock_set(epoch);
+	clock_set_at(epoch, sec_ms);
 	netsync_note_synced(epoch);     // 直後に日次同期が二重で走らないようにする
 
 	char buf[48];

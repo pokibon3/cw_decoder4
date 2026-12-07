@@ -10,6 +10,7 @@
 //
 #pragma once
 #include <Arduino.h>
+#include <time.h>
 
 #define NETSYNC_TZ_OFFSET (9 * 3600)        // JST
 
@@ -31,3 +32,9 @@ uint32_t netsync_last_epoch(void);          // 最後に同期できた時刻 (0
 // last_epoch を更新し、次回の日次同期予定を SYNC_INTERVAL_MS 後に
 // 繰り延べる (起動直後に二重で WiFi が立ち上がらないようにする)
 void netsync_note_synced(uint32_t epoch);
+
+// STA で接続済みのときに呼ぶ: SNTP で問い合わせ、NTP サーバーの応答で
+// 時刻が設定されるまで待ってローカル時刻 (JST、秒単位) を返す。sec_ms には
+// その秒が始まった時点の millis() を返す (1 秒未満の端数の分だけ前)。
+// timeout_ms 内に応答が無ければ false
+bool netsync_ntp_get(struct tm *ti, uint32_t *sec_ms, uint32_t timeout_ms);

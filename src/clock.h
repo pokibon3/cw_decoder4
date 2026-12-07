@@ -63,6 +63,9 @@ void clock_set_summer_time(uint8_t on);     // NVS に保存する
 
 uint32_t clock_now(void);           // 現在時刻 (1970-01-01 からの秒, JST)
 void clock_set(uint32_t epoch);     // 時刻合わせ
+// 時刻合わせ (秒の頭の時点を指定): millis() == ms のときに epoch ちょうどだった。
+// NTP の 1 秒未満の端数を捨てずに合わせるときに使う
+void clock_set_at(uint32_t epoch, uint32_t ms);
 void clock_break(uint32_t epoch, clock_tm_t *tm);
 uint32_t clock_make(const clock_tm_t *tm);
 uint8_t clock_days_in_month(int16_t year, uint8_t mon);
