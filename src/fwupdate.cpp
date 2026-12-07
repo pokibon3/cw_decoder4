@@ -161,18 +161,22 @@ static String manifest_value(const String &body, const String &key)
 	return v;
 }
 
-//	"2.6" と "2.5" を major.minor で比べる
+//	"4.2.1" と "4.2" を major.minor.patch で比べる (無い桁は 0 とみなす)。
+//	v4.1 以前は major.minor しか見ていなかったので、それらの本体には
+//	2 桁目を上げた版でないと届かない
 static bool version_is_newer(const String &remote, const char *local)
 {
-	int rmaj = 0, rmin = 0, lmaj = 0, lmin = 0;
-	if (sscanf(remote.c_str(), "%d.%d", &rmaj, &rmin) < 1) {
+	int r[3] = { 0, 0, 0 }, l[3] = { 0, 0, 0 };
+	if (sscanf(remote.c_str(), "%d.%d.%d", &r[0], &r[1], &r[2]) < 1) {
 		return false;
 	}
-	sscanf(local, "%d.%d", &lmaj, &lmin);
-	if (rmaj != lmaj) {
-		return rmaj > lmaj;
+	sscanf(local, "%d.%d.%d", &l[0], &l[1], &l[2]);
+	for (int i = 0; i < 3; i++) {
+		if (r[i] != l[i]) {
+			return r[i] > l[i];
+		}
 	}
-	return rmin > lmin;
+	return false;
 }
 
 //	----- 各ステップ -----
